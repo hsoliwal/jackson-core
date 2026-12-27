@@ -56,6 +56,16 @@ public class ByteQuadsCanonicalizer
      */
     protected final static int MAX_ENTRIES_FOR_REUSE = 6000;
 
+    /**
+     * Also limit size (in {@code int}s) of hash area to share, as it is retained by the
+     * root table and copied by every child table that adds a name: number of entries
+     * does not limit length of names. Max size of 1 MB is enough for
+     * {@link #MAX_ENTRIES_FOR_REUSE} names with average length of 100 bytes.
+     *
+     * @since 2.21.11
+     */
+    protected final static int MAX_HASH_AREA_FOR_REUSE = 0x40000;
+
     /*
     /**********************************************************
     /* Linkage, needed for merging symbol tables
@@ -397,7 +407,11 @@ public class ByteQuadsCanonicalizer
     {
         // we will try to merge if child table has new entries
         // 28-Jul-2019, tatu: From [core#548]: do not share if immediate rehash needed
-        if ((_parent != null) && maybeDirty()) {
+        // 18-Nov-2026, ubeddulla: nor if spill-over area is full (failed due to hash collisions),
+        //   as all later child tables would inherit it
+        // 24-Dec-2026, pjfanning: [core#1936] nor if it is close to full: later tables would fail
+        //   on the first few names that end up in spill-over
+        if ((_parent != null) && maybeDirty() && !_spilloverTooFullToShare()) {
             _parent.mergeChild(_parentTableInfo, new TableInfo(this));
             // Let's also mark this instance as dirty, so that just in
             // case release was too early, there's no corruption of possibly shared data.
@@ -409,9 +423,15 @@ public class ByteQuadsCanonicalizer
     {
         // One caveat: let's try to avoid problems with degenerate cases of documents with
         // generated "random" names: for these, symbol tables would bloat indefinitely.
-        // One way to do this is to just purge tables if they grow
-        // too large, and that's what we'll do here.
-        if (childState.count > MAX_ENTRIES_FOR_REUSE) {
+        // So tables that grow too large are not shared.
+        if (childState.count > MAX_ENTRIES_FOR_REUSE
+                || childState.mainHash.length > MAX_HASH_AREA_FOR_REUSE) {
+            // 26-Dec-2026, tatu: If names added by child are too much even without ones from
+            //   root, keep root. Otherwise clear it, so that they can be shared next time
+            if ((childState.count - parentState.count) > MAX_ENTRIES_FOR_REUSE
+                    || (childState.mainHash.length - parentState.mainHash.length) > MAX_HASH_AREA_FOR_REUSE) {
+                return;
+            }
             childState = TableInfo.createInitial(DEFAULT_T_SIZE);
         }
         // Only replace the exact state this child was forked from: if another child has
@@ -1051,23 +1071,21 @@ public class ByteQuadsCanonicalizer
 
         // and if even tertiary full, append at the end of spill area
         offset = _spilloverEnd;
-        _spilloverEnd += 4;
 
 //System.err.printf(" SPIll-over at x%X; start x%X; end x%X, hash %X\n", offset, _spilloverStart(), _hashArea.length, (hash & 0x7F));
 
         // one caveat: in the unlikely event if spill-over filling up,
         // check if that could be considered a DoS attack; handle appropriately
         // (NOTE: approximate for now; we could verify details if that becomes necessary)
-        /* 31-Jul-2015, tatu: Note that spillover area does NOT end at end of array,
-         *   since "long names" area follows. Instead, need to calculate from hash size.
-         */
-        final int end = (_hashSize << 3);
-        if (_spilloverEnd >= end) {
+        // 18-Nov-2026, ubeddulla: Do not advance `_spilloverEnd` past the end when failing,
+        //   to keep table state consistent (release() also skips merging tables this full)
+        if (_spilloverFull()) {
             if (_failOnDoS) {
                 _reportTooManyCollisions();
             }
             return _resizeAndFindOffsetForAdd(hash);
         }
+        _spilloverEnd = offset + 4;
         return offset;
     }
 
@@ -1128,12 +1146,13 @@ public class ByteQuadsCanonicalizer
 
         // note: at this point we must already be unshared. But may not have enough space
         if (newStart > _hashArea.length) {
-            // try to increment in reasonable chunks; at least space that we need
-            int toAdd = newStart - _hashArea.length;
-            // but at least 1/8 of regular hash area size or 16kB (whichever smaller)
-            int minAdd = Math.min(4096, _hashSize);
-
-            int newSize = _hashArea.length + Math.max(toAdd, minAdd);
+            // 26-Dec-2026, tatu: Grow by 25% of long name area in use, to avoid quadratic
+            //   copying while limiting unused space; but at least by 1/8 of regular hash
+            //   area or 16kB (whichever smaller)
+            final int longNamesLen = start - (_hashSize << 3);
+            final int minAdd = Math.max(longNamesLen >> 2, Math.min(4096, _hashSize));
+            // `newStart` if increment not enough (or overflows `int`)
+            final int newSize = Math.max(newStart, _hashArea.length + minAdd);
             _hashArea = Arrays.copyOf(_hashArea, newSize);
         }
         System.arraycopy(quads, 0, _hashArea, start, qlen);
@@ -1150,16 +1169,17 @@ public class ByteQuadsCanonicalizer
     /* Note on hash calculation: we try to make it more difficult to
      * generate collisions automatically; part of this is to avoid
      * simple "multiply-add" algorithm (like JDK String.hashCode()),
-     * and add bit of shifting. And other part is to make this
-     * non-linear, at least for shorter symbols.
+     * and add bit of shifting. And other part is to mix quads
+     * non-linearly, for names of 2 or more quads.
      */
 
-    // JDK uses 31; other fine choices are 33 and 65599, let's use 33
-    // as it seems to give fewest collisions for us
-    // (see [http://www.cse.yorku.ca/~oz/hash.html] for details)
-    private final static int MULT = 33;
-    private final static int MULT2 = 65599;
-    private final static int MULT3 = 31;
+    // Multipliers for non-linear mixing of quads (constants from Murmur3)
+    private final static int MIX_MULT1 = 0xcc9e2d51;
+    private final static int MIX_MULT2 = 0x1b873593;
+
+    // Largest hash size for which full spill-over area is not reported as failure:
+    // may get balanced by doubling up (would have spill-over area of 256 entries)
+    private final static int MAX_HASH_SIZE_TO_ALLOW_FULL_SPILLOVER = 1024;
 
     public int calcHash(int q1)
     {
@@ -1179,35 +1199,26 @@ public class ByteQuadsCanonicalizer
     {
         // For two quads, let's change algorithm a bit, to spice
         // things up (can do bit more processing anyway)
-        int hash = q1;
+        // 24-Dec-2026, pjfanning: [core#1936] mix in seed first, and second quad non-linearly:
+        //   otherwise names that collide for one seed collide for all. Shifts before
+        //   first multiply are needed for this too (for high bits of `q1`)
+        int hash = q1 ^ _seed;
 
         hash += (hash >>> 15); // try mixing first and second byte pairs first
         hash ^= (hash >>> 9); // as well as lowest 2 bytes
-        hash += (q2 * MULT); // then add second quad
-        hash ^= _seed;
-        hash += (hash >>> 16); // and shuffle some more
-        hash ^= (hash >>> 4);
-        hash += (hash << 3);
-
-        return hash;
+        hash *= MIX_MULT1;
+        hash = Integer.rotateLeft(hash, 15);
+        hash ^= q2; // then mix in second quad
+        hash *= MIX_MULT2;
+        return _finishHash(hash); // and shuffle some more
     }
 
     public int calcHash(int q1, int q2, int q3)
-    { // use same algorithm as multi-byte, tested to work well
-        int hash = q1 ^ _seed;
-        hash += (hash >>> 9);
-        hash *= MULT3;
-        hash += q2;
-        hash *= MULT;
-        hash += (hash >>> 15);
-        hash ^= q3;
-        // 26-Mar-2015, tatu: As per two-quad case, a short shift seems to help more here
-        hash += (hash >>> 4);
-
-        hash += (hash >>> 15);
-        hash ^= (hash << 9);
-
-        return hash;
+    { // use same algorithm as multi-quad
+        int hash = _mixQuad(_seed, q1);
+        hash = _mixQuad(hash, q2);
+        hash = _mixQuad(hash, q3);
+        return _finishHash(hash);
     }
 
     /**
@@ -1218,32 +1229,48 @@ public class ByteQuadsCanonicalizer
      */
     public int calcHash(int[] q, int qlen)
     {
+        return _calcLongNameHash(q, qlen, _seed);
+    }
+
+    /**
+     * Hash for names of 4 or more quads: shared with {@link BinaryNameMatcher}
+     * (which has no seed and passes 0).
+     *
+     * @since 3.1.10
+     */
+    static int _calcLongNameHash(int[] q, int qlen, int seed)
+    {
         if (qlen < 4) {
             throw new IllegalArgumentException("qlen is too short, needs to be at least 4");
         }
-        /* And then change handling again for "multi-quad" case; mostly
-         * to make calculation of collisions less fun. For example,
-         * add seed bit later in the game, and switch plus/xor around,
-         * use different shift lengths.
-         */
-        int hash = q[0] ^ _seed;
-        hash += (hash >>> 9);
-        hash += q[1];
-        hash += (hash >>> 15);
-        hash *= MULT;
-        hash ^= q[2];
-        hash += (hash >>> 4);
-
-        for (int i = 3; i < qlen; ++i) {
-            int next = q[i];
-            next = next ^ (next >> 21);
-            hash += next;
+        // First 4 quads always exist: unrolled to avoid looping for 4-quad names
+        int hash = _mixQuad(seed, q[0]);
+        hash = _mixQuad(hash, q[1]);
+        hash = _mixQuad(hash, q[2]);
+        hash = _mixQuad(hash, q[3]);
+        for (int i = 4; i < qlen; ++i) {
+            hash = _mixQuad(hash, q[i]);
         }
-        hash *= MULT2;
+        return _finishHash(hash);
+    }
 
-        // and finally shuffle some more once done
-        hash += (hash >>> 19);
-        hash ^= (hash << 5);
+    // 24-Dec-2026, tatu: [core#1938] mix each quad into (seed-dependent) state
+    //   non-linearly: otherwise changes in adjacent quads can cancel out for many seeds.
+    //   Mixing is done after adding quad so that all bits of the last one affect
+    //   low bits of hash (used as index), too
+    private static int _mixQuad(int hash, int quad)
+    {
+        hash ^= quad;
+        hash *= MIX_MULT1;
+        hash = Integer.rotateLeft(hash, 15);
+        return hash * MIX_MULT2;
+    }
+
+    // Final shuffling: mix higher bits into lower ones (used as index)
+    private static int _finishHash(int hash)
+    {
+        hash += (hash >>> 16);
+        hash ^= (hash >>> 4);
         return hash;
     }
 
@@ -1270,7 +1297,10 @@ public class ByteQuadsCanonicalizer
         // 13-Mar-2010, tatu: Let's guard against OOME that could be caused by
         //    large documents with unique (or mostly so) names
         if (newSize > MAX_T_SIZE) {
-            nukeSymbols(true);
+            nukeSymbols();
+            // 26-Dec-2026, tatu: Reallocate to avoid retaining (possibly huge) long name area
+            _hashArea = new int[_longNameOffset];
+            Arrays.fill(_names, null);
             return;
         }
         // double up main hash area, but do not expand long-name area:
@@ -1282,7 +1312,7 @@ public class ByteQuadsCanonicalizer
 
         // and simply double up name array
         _names = new String[oldNames.length << 1];
-        nukeSymbols(false);
+        nukeSymbols();
 
         // Plus we can scan only through the primary hash area, looking for non-empty
         // slots, without worrying about ordering. This should never reduce priority
@@ -1334,19 +1364,15 @@ public class ByteQuadsCanonicalizer
     }
 
     /**
-     * Helper method called to empty all shared symbols, but to leave
-     * arrays allocated
+     * Helper method called to reset counts and offsets to those of an empty table
+     * of current size; does not touch arrays.
      */
-    private void nukeSymbols(boolean fill) {
+    private void nukeSymbols() {
         _count = 0;
         // reset spill-over to empty (starting at 7/8 of hash area)
         _spilloverEnd = _spilloverStart();
         // and long name area to empty, starting immediately after hash area
         _longNameOffset = _hashSize << 3;
-        if (fill) {
-            Arrays.fill(_hashArea, 0);
-            Arrays.fill(_names, null);
-        }
     }
 
     /*
@@ -1365,16 +1391,43 @@ public class ByteQuadsCanonicalizer
         return (offset << 3) - offset;
     }
 
+    /**
+     * Helper method that checks whether spill-over area has no room for
+     * more entries (note: last slot is left unused).
+     * Used both for detecting likely DoS attacks when adding names, and for
+     * avoiding merging of such tables into the root table.
+     */
+    private final boolean _spilloverFull() {
+        /* 31-Jul-2015, tatu: Note that spillover area does NOT end at end of array,
+         *   since "long names" area follows. Instead, need to calculate from hash size.
+         */
+        return (_spilloverEnd + 4) >= (_hashSize << 3);
+    }
+
+    /**
+     * Helper method that checks whether spill-over area is full enough that
+     * the table should not be merged into the root table: for table sizes for
+     * which collisions are reported, when over half of the area is in use
+     * (with well-distributed hashes only a small fraction ever is).
+     */
+    private final boolean _spilloverTooFullToShare() {
+        if (_hashSize <= MAX_HASH_SIZE_TO_ALLOW_FULL_SPILLOVER) {
+            return _spilloverFull();
+        }
+        // spill-over area has room for `_hashSize >> 2` entries
+        return spilloverCount() > (_hashSize >> 3);
+    }
+
     protected void _reportTooManyCollisions() throws StreamConstraintsException
     {
-        // First: do not fuzz about small symbol tables; may get balanced by doubling up
-        if (_hashSize <= 1024) { // would have spill-over area of 128 entries
+        // First: do not fuzz about small symbol tables
+        if (_hashSize <= MAX_HASH_SIZE_TO_ALLOW_FULL_SPILLOVER) {
             return;
         }
         throw new StreamConstraintsException(
 "Spill-over slots in symbol table with "+_count
 +" entries, hash area of "+_hashSize+" slots is now full (all "
-+(_hashSize >> 3)+" slots -- suspect a DoS attack based on hash collisions."
++(_hashSize >> 2)+" slots -- suspect a DoS attack based on hash collisions."
 +" You can disable the check via `TokenStreamFactory.Feature.FAIL_ON_SYMBOL_HASH_OVERFLOW`");
     }
 
