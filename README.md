@@ -49,7 +49,7 @@ To use the package, you need to use following Maven dependency:
 <dependency> <!-- Jackson 3.x -->
     <groupId>tools.jackson.core</groupId>
     <artifactId>jackson-core</artifactId>
-    <version>3.3.0</version>
+    <version>3.3.1</version>
 </dependency>
 <dependency> <!-- Jackson 2.x -->
     <groupId>com.fasterxml.jackson.core</groupId>
@@ -131,6 +131,9 @@ Implemented limits are:
     * Default: 50,000
 * Maximum Document length (2.16+): (see https://github.com/FasterXML/jackson-core/issues/1046)
     * Default: Unlimited (-1)
+* Maximum `BigDecimal` scale magnitude (3.4+): (see https://github.com/FasterXML/jackson-core/issues/1929)
+    * Default: Unlimited (-1)
+    * NOTE: needs to be supported by format backend; not all enforce it
 
 ### Output generation limits
 

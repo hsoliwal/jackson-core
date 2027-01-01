@@ -19,6 +19,49 @@ a pure JSON library.
 #1828: `JsonParser.getDecimalValue()` throws raw `NumberFormatException` for
   out-of-range exponent (instead of `StreamReadException`)
  (reported by @Mengxi-Xu)
+#1846: `FilteringParserDelegate` drops property name with `INCLUDE_NON_NULL`
+ (contributed by @ubeddulla)
+#1905: Stale `currentToken()` in `FilteringParserDelegate` for empty Array/Object
+ (contributed by @ubeddulla)
+#1911: `ByteArrayBuilder.release()` returns the overflow block to `BufferRecycler`,
+  so the first block is reallocated on every use
+ (reported, fix contributed by @franz1981)
+#1914: `TextBuffer` gives a smaller segment back to the `BufferRecycler` after
+  trimming trailing spaces
+ (reported, fix contributed by @franz1981)
+#1937: Make `CharsToNameCanonicalizer` hash seed-dependent for equal-length names
+ [CVE-2026-160388]
+ (fix by @pjfanning)
+
+2.23.2 (not yet released)
+
+#1936: Improve `ByteQuadsCanonicalizer` hash mixing for 2-quad property names
+ [CVE-2026-160080]
+ (fix by @pjfanning)
+#1938: Improve `ByteQuadsCanonicalizer` hash mixing for names of 3 or more quads
+ (fix by @cowtowncoder, w/ Claude code)
+#1940: Don't merge `CharsToNameCanonicalizer` with long collision chain
+  into root table [CVE-2026-160388]
+ (fix by @pjfanning)
+#1944: Include first character in hash of unquoted property names
+  (`ReaderBasedJsonParser`)
+ (fix by @cowtowncoder, w/ Claude code)
+#1946: Improve growth of long name area in `ByteQuadsCanonicalizer`
+ (fix by @cowtowncoder, w/ Claude code)
+#1949: Limit size of symbol tables shared via root symbol table [CVE-2026-161181]
+ (fix by @cowtowncoder, w/ Claude code)
+#1951: Validate name, String value length before copying already scanned content
+  (`ReaderBasedJsonParser`, `TextBuffer`)
+ (reported by @S1uMaker)
+ (fix by @cowtowncoder, w/ Claude code)
+
+2.23.1 (12-Dec-2026)
+
+#1835: Don't merge symbol table that failed on hash collisions into root table
+ (contributed by @ubeddulla)
+#1840: Improve `ByteQuadsCanonicalizer` hash mixing for long property names
+ [CVE-2026-142547]
+ (contributed by @pjfanning)
 
 2.23.0 (07-Nov-2026)
 
@@ -135,7 +178,38 @@ a pure JSON library.
 
 No changes since 2.21
 
-2.21.9 (not yet released)
+2.21.11 (not yet released)
+
+#1932: Remove obsolete Boost license attribution for shaded FastDoubleParser
+ (reported by @beckersascha1106)
+ (fix by @pjfanning)
+#1936: Improve `ByteQuadsCanonicalizer` hash mixing for 2-quad property names
+ [CVE-2026-160080]
+ (fix by @pjfanning)
+#1938: Improve `ByteQuadsCanonicalizer` hash mixing for names of 3 or more quads
+ (fix by @cowtowncoder, w/ Claude code)
+#1940: Don't merge `CharsToNameCanonicalizer` with long collision chain
+  into root table [CVE-2026-160388]
+ (fix by @pjfanning)
+#1944: Include first character in hash of unquoted property names
+  (`ReaderBasedJsonParser`)
+ (fix by @cowtowncoder, w/ Claude code)
+#1946: Improve growth of long name area in `ByteQuadsCanonicalizer`
+ (fix by @cowtowncoder, w/ Claude code)
+#1949: Limit size of symbol tables shared via root symbol table [CVE-2026-161181]
+ (fix by @cowtowncoder, w/ Claude code)
+#1951: Validate name, String value length before copying already scanned content
+  (`ReaderBasedJsonParser`, `TextBuffer`)
+ (reported by @S1uMaker)
+ (fix by @cowtowncoder, w/ Claude code)
+
+2.21.10 (12-Dec-2026)
+
+#1840: Improve `ByteQuadsCanonicalizer` hash mixing for long property names
+ [CVE-2026-142547]
+ (contributed by @pjfanning)
+
+2.21.9 (24-Nov-2026)
 
 #1792: Validate final string length against `StreamReadConstraints.maxStringLength`
   before writing string values through `JsonParser.getText(Writer)`
@@ -153,6 +227,8 @@ No changes since 2.21
 #1815: Stale `BigDecimal` from previous token returned by `getBigIntegerValue()`
   after `getNumberType()`
  (fix by @cowtowncoder)
+#1835: Don't merge symbol table that failed on hash collisions into root table
+ (contributed by @ubeddulla)
 
 2.21.8 (17-Oct-2026)
 
@@ -335,6 +411,17 @@ No changes since 2.19.1
 #1421: Make `JsonReadContext` non-final
  (requested by Ilenia S)
  (fixed by @pjfanning)
+
+2.18.13 (12-Dec-2026)
+
+#1792: Validate final string length against `StreamReadConstraints.maxStringLength`
+  before writing string values through `JsonParser.getText(Writer)`
+ (reported by @Dongnyoung)
+ (fix by @Dongnyoung)
+#1794: `maxStringLength` not enforced by `getBinaryValue()` when decoding
+  Base64 directly from input
+ (reported by @ubeddulla)
+ (fix by @ubeddulla)
 
 2.18.12 (17-Oct-2026)
 

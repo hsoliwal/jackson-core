@@ -237,7 +237,8 @@ public class FilteringGeneratorDelegate extends JsonGeneratorDelegate
         } else if (_itemFilter != null && _inclusion == Inclusion.INCLUDE_NON_NULL) {
             _checkParentPath(false /* isMatch */);
             _filterContext = _filterContext.createChildArrayContext(_itemFilter, currValue, true);
-            delegate.writeStartArray(currValue, size);
+            // [core#1952]: content may get filtered, cannot pass declared size
+            delegate.writeStartArray(currValue);
         } else {
             _filterContext = _filterContext.createChildArrayContext(_itemFilter, currValue, false);
         }
@@ -270,7 +271,8 @@ public class FilteringGeneratorDelegate extends JsonGeneratorDelegate
 
         TokenFilter f = _filterContext.checkValue(_itemFilter);
         if (f == null) {
-            _filterContext = _filterContext.createChildObjectContext(_itemFilter, null, false);
+            _itemFilter = null;
+            _filterContext = _filterContext.createChildObjectContext(null, null, false);
             return this;
         }
 
@@ -286,6 +288,7 @@ public class FilteringGeneratorDelegate extends JsonGeneratorDelegate
             _filterContext = _filterContext.createChildObjectContext(f, null, true);
             delegate.writeStartObject();
         } else { // filter out
+            _itemFilter = f;
             _filterContext = _filterContext.createChildObjectContext(f, null, false);
         }
         return this;
@@ -306,7 +309,8 @@ public class FilteringGeneratorDelegate extends JsonGeneratorDelegate
 
         TokenFilter f = _filterContext.checkValue(_itemFilter);
         if (f == null) {
-            _filterContext = _filterContext.createChildObjectContext(_itemFilter, currValue, false);
+            _itemFilter = null;
+            _filterContext = _filterContext.createChildObjectContext(null, currValue, false);
             return this;
         }
 
@@ -322,6 +326,7 @@ public class FilteringGeneratorDelegate extends JsonGeneratorDelegate
             _filterContext = _filterContext.createChildObjectContext(f, currValue, true);
             delegate.writeStartObject(currValue);
         } else { // filter out
+            _itemFilter = f;
             _filterContext = _filterContext.createChildObjectContext(f, currValue, false);
         }
         return this;
@@ -342,7 +347,8 @@ public class FilteringGeneratorDelegate extends JsonGeneratorDelegate
 
         TokenFilter f = _filterContext.checkValue(_itemFilter);
         if (f == null) {
-            _filterContext = _filterContext.createChildObjectContext(_itemFilter, currValue, false);
+            _itemFilter = null;
+            _filterContext = _filterContext.createChildObjectContext(null, currValue, false);
             return this;
         }
 
@@ -353,7 +359,13 @@ public class FilteringGeneratorDelegate extends JsonGeneratorDelegate
             _checkParentPath();
             _filterContext = _filterContext.createChildObjectContext(f, currValue, true);
             delegate.writeStartObject(currValue, size);
+        } else if (f != null && _inclusion == Inclusion.INCLUDE_NON_NULL) {
+            _checkParentPath(false /* isMatch */);
+            _filterContext = _filterContext.createChildObjectContext(f, currValue, true);
+            // [core#1952]: content may get filtered, cannot pass declared size
+            delegate.writeStartObject(currValue);
         } else { // filter out
+            _itemFilter = f;
             _filterContext = _filterContext.createChildObjectContext(f, currValue, false);
         }
         return this;
@@ -716,6 +728,15 @@ public class FilteringGeneratorDelegate extends JsonGeneratorDelegate
     }
 
     @Override
+    public JsonGenerator writeRawValue(SerializableString text) throws JacksonException
+    {
+        if (_checkRawValueWriteAsValue()) {
+            delegate.writeRawValue(text);
+        }
+        return this;
+    }
+
+    @Override
     public JsonGenerator writeBinary(Base64Variant b64variant, byte[] data, int offset, int len) throws JacksonException
     {
         if (_checkBinaryWrite()) {
@@ -724,11 +745,50 @@ public class FilteringGeneratorDelegate extends JsonGeneratorDelegate
         return this;
     }
 
+    /**
+     * {@inheritDoc}
+     *<p>
+     * NOTE: if value is excluded by filter, returns {@code -1} without reading
+     * from {@code data}.
+     */
     @Override
     public int writeBinary(Base64Variant b64variant, InputStream data, int dataLength) throws JacksonException
     {
         if (_checkBinaryWrite()) {
             return delegate.writeBinary(b64variant, data, dataLength);
+        }
+        return -1;
+    }
+
+    @Override
+    public JsonGenerator writeBinary(byte[] data, int offset, int len) throws JacksonException
+    {
+        if (_checkBinaryWrite()) {
+            delegate.writeBinary(data, offset, len);
+        }
+        return this;
+    }
+
+    @Override
+    public JsonGenerator writeBinary(byte[] data) throws JacksonException
+    {
+        if (_checkBinaryWrite()) {
+            delegate.writeBinary(data);
+        }
+        return this;
+    }
+
+    /**
+     * {@inheritDoc}
+     *<p>
+     * NOTE: if value is excluded by filter, returns {@code -1} without reading
+     * from {@code data}.
+     */
+    @Override
+    public int writeBinary(InputStream data, int dataLength) throws JacksonException
+    {
+        if (_checkBinaryWrite()) {
+            return delegate.writeBinary(data, dataLength);
         }
         return -1;
     }

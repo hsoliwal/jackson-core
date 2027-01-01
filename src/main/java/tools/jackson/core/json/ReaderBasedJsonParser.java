@@ -428,7 +428,8 @@ public class ReaderBasedJsonParser
                 // fall through
             case ID_NUMBER_INT:
             case ID_NUMBER_FLOAT:
-                return _textBuffer.getTextBuffer();
+                // 23-Nov-2026, ubeddulla: [core#1837] validate `maxStringLength`, same as `getString()`
+                return _textBuffer.getTextBufferValidated();
             default:
                 return _currToken.asCharArray();
             }
@@ -1929,6 +1930,10 @@ public class ReaderBasedJsonParser
             _currInputRowStart = _inputPtr;
             return;
         }
+        // 05-Dec-2026, tatu: [core#1862] RS is white space (like TAB), if enabled
+        if (_isAllowedCtrlCharRS(ch)) {
+            return;
+        }
         _reportMissingRootWS(ch);
     }
 
@@ -1956,7 +1961,7 @@ public class ReaderBasedJsonParser
                 }
                 break;
             }
-            hash = (hash * CharsToNameCanonicalizer.HASH_MULT) + ch;
+            hash = CharsToNameCanonicalizer.hashNext(hash, ch);
             ++ptr;
         }
         int start = _inputPtr;
@@ -1966,7 +1971,11 @@ public class ReaderBasedJsonParser
 
     private String _parseName2(int startPtr, int hash, int endChar) throws JacksonException
     {
-        _textBuffer.resetWithShared(_inputBuffer, startPtr, _inputPtr - startPtr);
+        // 26-Dec-2026, tatu: [core#1951] Validate already scanned part before it gets copied:
+        //   for `char[]` input it may be the whole (over-long) name
+        final int prefixLen = _inputPtr - startPtr;
+        _streamReadConstraints.validateNameLength(prefixLen);
+        _textBuffer.resetWithShared(_inputBuffer, startPtr, prefixLen);
 
         /* Output pointers; calls will also ensure that the buffer is
          * not shared and has room for at least one more char.
@@ -2018,7 +2027,7 @@ public class ReaderBasedJsonParser
                             }
                             // Store as two UTF-16 code units. Hash includes the low
                             // surrogate below; add high surrogate here.
-                            hash = (hash * CharsToNameCanonicalizer.HASH_MULT) + hi;
+                            hash = CharsToNameCanonicalizer.hashNext(hash, hi);
                             // Room for one char is guaranteed at loop start.
                             outBuf[outPtr++] = hi;
                             if (outPtr >= outBuf.length) {
@@ -2041,7 +2050,7 @@ public class ReaderBasedJsonParser
                     }
                 }
             }
-            hash = (hash * CharsToNameCanonicalizer.HASH_MULT) + c;
+            hash = CharsToNameCanonicalizer.hashNext(hash, c);
             // Ok, let's add char to output:
             outBuf[outPtr++] = c;
 
@@ -2100,7 +2109,9 @@ public class ReaderBasedJsonParser
             _reportUnexpectedChar(i, "was expecting either valid name character (for unquoted name) or double-quote (for quoted) to start property name");
         }
         int ptr = _inputPtr;
-        int hash = _hashSeed;
+        // 26-Dec-2026, tatu: [core#1944] must include first char (already consumed)
+        //   to match `calcHash()`
+        int hash = CharsToNameCanonicalizer.hashNext(_hashSeed, i);
         final int inputLen = _inputEnd;
 
         if (ptr < inputLen) {
@@ -2117,7 +2128,7 @@ public class ReaderBasedJsonParser
                     _inputPtr = ptr;
                     return _symbols.findSymbol(_inputBuffer, start, ptr - start, hash);
                 }
-                hash = (hash * CharsToNameCanonicalizer.HASH_MULT) + ch;
+                hash = CharsToNameCanonicalizer.hashNext(hash, ch);
                 ++ptr;
             } while (ptr < inputLen);
         }
@@ -2147,7 +2158,7 @@ public class ReaderBasedJsonParser
                 if (ch < maxCode && codes[ch] != 0) {
                     break;
                 }
-                hash = (hash * CharsToNameCanonicalizer.HASH_MULT) + ch;
+                hash = CharsToNameCanonicalizer.hashNext(hash, ch);
                 ++ptr;
             } while (ptr < inputLen);
         }
@@ -2274,7 +2285,10 @@ public class ReaderBasedJsonParser
 
     private String _handleOddName2(int startPtr, int hash, int[] codes) throws JacksonException
     {
-        _textBuffer.resetWithShared(_inputBuffer, startPtr, _inputPtr - startPtr);
+        // [core#1951] Validate before copying, as in `_parseName2()`
+        final int prefixLen = _inputPtr - startPtr;
+        _streamReadConstraints.validateNameLength(prefixLen);
+        _textBuffer.resetWithShared(_inputBuffer, startPtr, prefixLen);
         char[] outBuf = _textBuffer.getCurrentSegment();
         int outPtr = _textBuffer.getCurrentSegmentSize();
         final int maxCode = codes.length;
@@ -2298,7 +2312,7 @@ public class ReaderBasedJsonParser
                 break;
             }
             ++_inputPtr;
-            hash = (hash * CharsToNameCanonicalizer.HASH_MULT) + i;
+            hash = CharsToNameCanonicalizer.hashNext(hash, i);
             // Ok, let's add char to output:
             outBuf[outPtr++] = c;
 
@@ -2643,7 +2657,7 @@ public class ReaderBasedJsonParser
                     _currInputRowStart = _inputPtr;
                 } else if (i == INT_CR) {
                     _skipCR();
-                } else if (i != INT_TAB) {
+                } else if (i != INT_TAB && !_isAllowedCtrlCharRS(i)) {
                     _reportInvalidSpace(i);
                 }
             }
@@ -2722,7 +2736,7 @@ public class ReaderBasedJsonParser
                     _currInputRowStart = _inputPtr;
                 } else if (i == INT_CR) {
                     _skipCR();
-                } else if (i != INT_TAB) {
+                } else if (i != INT_TAB && !_isAllowedCtrlCharRS(i)) {
                     _reportInvalidSpace(i);
                 }
             }
@@ -2752,7 +2766,7 @@ public class ReaderBasedJsonParser
                     _currInputRowStart = _inputPtr;
                 } else if (i == INT_CR) {
                     _skipCR();
-                } else if (i != INT_TAB) {
+                } else if (i != INT_TAB && !_isAllowedCtrlCharRS(i)) {
                     _reportInvalidSpace(i);
                 }
             }
@@ -2837,7 +2851,7 @@ public class ReaderBasedJsonParser
                     _currInputRowStart = _inputPtr;
                 } else if (i == INT_CR) {
                     _skipCR();
-                } else if (i != INT_TAB) {
+                } else if (i != INT_TAB && !_isAllowedCtrlCharRS(i)) {
                     _reportInvalidSpace(i);
                 }
             }
@@ -2885,7 +2899,7 @@ public class ReaderBasedJsonParser
                         _currInputRowStart = _inputPtr;
                     } else if (i == INT_CR) {
                         _skipCR();
-                    } else if (i != INT_TAB) {
+                    } else if (i != INT_TAB && !_isAllowedCtrlCharRS(i)) {
                         _reportInvalidSpace(i);
                     }
                 }
@@ -2916,7 +2930,7 @@ public class ReaderBasedJsonParser
                 } else if (i == INT_CR) {
                     _skipCR();
                     break;
-                } else if (i != INT_TAB) {
+                } else if (i != INT_TAB && !_isAllowedCtrlCharRS(i)) {
                     _reportInvalidSpace(i);
                 }
             }

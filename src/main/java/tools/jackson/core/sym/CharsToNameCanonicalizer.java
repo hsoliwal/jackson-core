@@ -47,13 +47,16 @@ import tools.jackson.core.util.InternCache;
  */
 public final class CharsToNameCanonicalizer
 {
-    /* If we use "multiply-add" based hash algorithm, this is the multiplier
-     * we use.
-     *<p>
-     * Note that JDK uses 31; but it seems that 33 produces fewer collisions,
-     * at least with tests we have.
+    /**
+     * Multiplier of "multiply-add" hash calculation used before 3.1.11.
+     *
+     * @deprecated Since 3.1.11 no longer used: see {@link #hashNext}
      */
+    @Deprecated // since 3.1.11
     public final static int HASH_MULT = 33;
+
+    // Multiplier for hashNext(): odd, with bits spread evenly
+    private final static int HASH_MIX_MULT = 0x9E3779B1;
 
     /**
      * Default initial table size. Shouldn't be miniscule (as there's
@@ -79,6 +82,15 @@ public final class CharsToNameCanonicalizer
     public static final int MAX_ENTRIES_FOR_REUSE = 12000;
 
     /**
+     * Also limit total length of names to share, as they are retained by the root table:
+     * number of entries does not limit length of names. Enough for
+     * {@link #MAX_ENTRIES_FOR_REUSE} names with average length of over 80 characters.
+     *
+     * @since 2.21.11
+     */
+    static final int MAX_NAME_CHARS_FOR_REUSE = 0x100000;
+
+    /**
      * Also: to thwart attacks based on hash collisions (which may or may not
      * be cheap to calculate), we will need to detect "too long"
      * collision chains.
@@ -88,6 +100,24 @@ public final class CharsToNameCanonicalizer
      * our setting should be reasonable here.
      */
     static final int MAX_COLL_CHAIN_LENGTH = 150;
+
+    /**
+     * Child tables with collision chain longer than this are not merged into root:
+     * well above the longest chain seen without malicious intent
+     * (see {@link #MAX_COLL_CHAIN_LENGTH}).
+     *
+     * @since 3.1.11
+     */
+    static final int MAX_COLL_CHAIN_FOR_REUSE = MAX_COLL_CHAIN_LENGTH >> 1;
+
+    /**
+     * Root table with collision chain longer than this is cleared when a child is
+     * not merged. Lower than {@link #MAX_COLL_CHAIN_FOR_REUSE} as root chain close to
+     * that limit would get most children that extend it rejected.
+     *
+     * @since 3.1.11
+     */
+    private static final int MAX_COLL_CHAIN_TO_RETAIN = MAX_COLL_CHAIN_FOR_REUSE >> 1;
 
     /*
     /**********************************************************
@@ -172,6 +202,14 @@ public final class CharsToNameCanonicalizer
     protected int _size;
 
     /**
+     * Total length of names added. Not reduced when names are dropped, since
+     * tables that have dropped names are not merged into the root.
+     *
+     * @since 2.21.11
+     */
+    private long _nameChars;
+
+    /**
      * Limit that indicates maximum size this instance can hold before
      * it needs to be expanded and rehashed. Calculated using fill
      * factor passed in to constructor.
@@ -225,6 +263,12 @@ public final class CharsToNameCanonicalizer
      */
     protected BitSet _overflows;
 
+    /**
+     * Flag set if any collision bucket has overflowed: unlike {@link #_overflows},
+     * not cleared on rehash. Tables with overflows are not merged into the root.
+     */
+    private boolean _hadOverflow;
+
     /*
     /**********************************************************
     /* Life-cycle: constructors
@@ -274,6 +318,7 @@ public final class CharsToNameCanonicalizer
         _buckets = parentState.buckets;
 
         _size = parentState.size;
+        _nameChars = parentState.nameChars;
         _longestCollisionList = parentState.longestCollisionList;
 
         // Hard-coded fill factor, 75%
@@ -308,8 +353,6 @@ public final class CharsToNameCanonicalizer
 
     public static CharsToNameCanonicalizer createRoot(TokenStreamFactory owner, int seed) {
         // Need to use a variable seed, to thwart hash-collision based attacks.
-        // 14-Feb-2017, tatu: not sure it actually helps, at all, since it won't
-        //   change mixing or any of the steps. Should likely just remove in future.
         if (seed == 0) {
             // 23-Aug-2023, tatu: Changed to use identity hash code instead of current time
             seed = System.identityHashCode(owner);
@@ -357,11 +400,35 @@ public final class CharsToNameCanonicalizer
         if (!maybeDirty()) { return; }
 
         // we will try to merge if child table has new entries
-        if (_parent != null && _canonicalize) { // canonicalize set to false if max size was reached
-            _parent.mergeChild(_parentTableInfo, new TableInfo(this));
-            // Let's also mark this instance as dirty, so that just in
-            // case release was too early, there's no corruption of possibly shared data.
-            _hashShared = true;
+        // (canonicalize set to false if max size was reached)
+        // 23-Nov-2026, tatu: [core#1835] nor if collision chain overflowed: would leave
+        //   long collision chain in root, inherited by all later tables
+        // 25-Dec-2026, pjfanning: [core#1937] nor if chain is long but has not (yet)
+        //   overflowed
+        if (_parent != null && _canonicalize) {
+            if (!_hadOverflow && _longestCollisionList <= MAX_COLL_CHAIN_FOR_REUSE) {
+                _parent.mergeChild(_parentTableInfo, new TableInfo(this));
+                // Let's also mark this instance as dirty, so that just in
+                // case release was too early, there's no corruption of possibly shared data.
+                _hashShared = true;
+            } else {
+                _parent.purgeIfLongChain();
+            }
+        }
+    }
+
+    /**
+     * Method called on root table when a child is not merged due to long collision
+     * chain. Clears root if its own chain is long, since later children inheriting
+     * it could keep on being rejected too.
+     *
+     * @since 3.1.11
+     */
+    private void purgeIfLongChain()
+    {
+        final TableInfo currState = _tableInfo.get();
+        if (currState.longestCollisionList > MAX_COLL_CHAIN_TO_RETAIN) {
+            _tableInfo.compareAndSet(currState, TableInfo.createInitial(DEFAULT_T_SIZE));
         }
     }
 
@@ -376,9 +443,15 @@ public final class CharsToNameCanonicalizer
     {
         // One caveat: let's try to avoid problems with  degenerate cases of documents with
         // generated "random" names: for these, symbol tables would bloat indefinitely.
-        // One way to do this is to just purge tables if they grow
-        // too large, and that's what we'll do here.
-        if (childState.size > MAX_ENTRIES_FOR_REUSE) {
+        // So tables that grow too large are not shared.
+        if (childState.size > MAX_ENTRIES_FOR_REUSE
+                || childState.nameChars > MAX_NAME_CHARS_FOR_REUSE) {
+            // 26-Dec-2026, tatu: If names added by child are too much even without ones from
+            //   root, keep root. Otherwise clear it, so that they can be shared next time
+            if ((childState.size - parentState.size) > MAX_ENTRIES_FOR_REUSE
+                    || (childState.nameChars - parentState.nameChars) > MAX_NAME_CHARS_FOR_REUSE) {
+                return;
+            }
             childState = TableInfo.createInitial(DEFAULT_T_SIZE);
         }
         // Only replace the exact state this child was forked from: if another child has
@@ -536,7 +609,6 @@ public final class CharsToNameCanonicalizer
         if (JsonFactory.Feature.INTERN_PROPERTY_NAMES.enabledIn(_factoryFeatures)) {
             newSymbol = InternCache.instance.intern(newSymbol);
         }
-        ++_size;
         // Ok; do we need to add primary entry, or a bucket?
         if (_symbols[index] == null) {
             _symbols[index] = newSymbol;
@@ -553,6 +625,10 @@ public final class CharsToNameCanonicalizer
                 _longestCollisionList = Math.max(collLen, _longestCollisionList);
             }
         }
+        // 23-Nov-2026, tatu: [core#1835] Increment only after possible failure
+        //   in `_handleSpillOverflow()`, to keep `_size` consistent
+        ++_size;
+        _nameChars += len;
         return newSymbol;
     }
 
@@ -565,18 +641,20 @@ public final class CharsToNameCanonicalizer
      */
     private void _handleSpillOverflow(int bucketIndex, Bucket newBucket, int mainIndex)
     {
+        _hadOverflow = true;
         if (_overflows == null) {
             _overflows = new BitSet();
             _overflows.set(bucketIndex);
         } else {
             if (_overflows.get(bucketIndex)) {
                 // Has happened once already for this bucket index, so probably not coincidental...
+                // Stop canonicalizing as safety measure (so as not to cause problems with PermGen).
+                // 22-Nov-2026, tatu: [core#1835] Must be done before failing as well, so that
+                //   release() won't merge this (inconsistent) table into the root
+                _canonicalize = false;
                 if (JsonFactory.Feature.FAIL_ON_SYMBOL_HASH_OVERFLOW.enabledIn(_factoryFeatures)) {
                     _reportTooManyCollisions(MAX_COLL_CHAIN_LENGTH);
                 }
-                // but even if we don't fail, we will stop canonicalizing as safety measure
-                // (so as not to cause problems with PermGen)
-                _canonicalize = false;
             } else {
                 _overflows.set(bucketIndex);
             }
@@ -622,7 +700,7 @@ public final class CharsToNameCanonicalizer
     public int calcHash(char[] buffer, int start, int len) {
         int hash = _seed;
         for (int i = start, end = start+len; i < end; ++i) {
-            hash = (hash * HASH_MULT) + buffer[i];
+            hash = hashNext(hash, buffer[i]);
         }
         // NOTE: shuffling, if any, is done in 'findSymbol()', not here:
         return (hash == 0) ? 1 : hash;
@@ -634,10 +712,30 @@ public final class CharsToNameCanonicalizer
 
         int hash = _seed;
         for (int i = 0; i < len; ++i) {
-            hash = (hash * HASH_MULT) + key.charAt(i);
+            hash = hashNext(hash, key.charAt(i));
         }
         // NOTE: shuffling, if any, is done in 'findSymbol()', not here:
         return (hash == 0) ? 1 : hash;
+    }
+
+    /**
+     * Single step of hash calculation: callers that calculate hash while decoding
+     * a name start with {@link #hashSeed()} and call this method for each character.
+     *<p>
+     * Running hash (and with it, seed) is combined with the character non-linearly,
+     * so that names that hash the same for one seed do not do so for others.
+     *
+     * @param hash Hash calculated so far (seed for the first character)
+     * @param ch Character to add
+     *
+     * @return Updated hash
+     *
+     * @since 3.1.11
+     */
+    public static int hashNext(int hash, int ch) {
+        // 25-Dec-2026, pjfanning: [core#1937] used to be `hash * 33 + ch`, where seed
+        //   only added a term that depends on length of the name
+        return (Integer.rotateLeft(hash, 15) ^ ch) * HASH_MIX_MULT;
     }
 
     /*
@@ -867,14 +965,16 @@ public final class CharsToNameCanonicalizer
     private final static class TableInfo
     {
         final int size;
+        final long nameChars;
         final int longestCollisionList;
         final String[] symbols;
         final Bucket[] buckets;
 
-        public TableInfo(int size, int longestCollisionList,
+        public TableInfo(int size, long nameChars, int longestCollisionList,
                 String[] symbols, Bucket[] buckets)
         {
             this.size = size;
+            this.nameChars = nameChars;
             this.longestCollisionList = longestCollisionList;
             this.symbols = symbols;
             this.buckets = buckets;
@@ -883,6 +983,7 @@ public final class CharsToNameCanonicalizer
         public TableInfo(CharsToNameCanonicalizer src)
         {
             this.size = src._size;
+            this.nameChars = src._nameChars;
             this.longestCollisionList = src._longestCollisionList;
             this.symbols = src._symbols;
             this.buckets = src._buckets;
@@ -890,6 +991,7 @@ public final class CharsToNameCanonicalizer
 
         public static TableInfo createInitial(int sz) {
             return new TableInfo(0,
+                    0L, // nameChars
                     0, // longestCollisionList
                     new String[sz], new Bucket[sz >> 1]);
         }
