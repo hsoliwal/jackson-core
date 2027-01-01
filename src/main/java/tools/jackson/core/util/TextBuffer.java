@@ -278,6 +278,7 @@ public class TextBuffer
         if (_hasSegments) {
             clearSegments();
         } else if (_currentSegment == null) {
+            validateStringLength(len); // before allocating
             _currentSegment = buf(len);
         }
         _currentSize = _segmentSize = 0;
@@ -302,6 +303,7 @@ public class TextBuffer
         if (_hasSegments) {
             clearSegments();
         } else if (_currentSegment == null) {
+            validateStringLength(len); // before allocating
             _currentSegment = buf(len);
         }
         _currentSize = _segmentSize = 0;
@@ -504,6 +506,24 @@ public class TextBuffer
         }
         // Nope, need to have/create a non-segmented array and return it
         return contentsAsArray();
+    }
+
+    /**
+     * Variant of {@link #getTextBuffer()} that also validates the length of contents,
+     * which {@link #getTextBuffer()} does not do if returning shared input buffer
+     * or the single current segment.
+     * Validation only enforced by {@link ReadConstrainedTextBuffer}.
+     *
+     * @return Buffer that contains content: may be shared (input buffer or current segment),
+     *    so must be accessed using {@link #getTextOffset()} and {@link #size()}
+     * @throws JacksonException if the text is too large (only thrown by {@link ReadConstrainedTextBuffer}; see {@link tools.jackson.core.StreamReadConstraints.Builder#maxStringLength(int)})
+     *
+     * @since 3.4
+     */
+    public char[] getTextBufferValidated() throws JacksonException
+    {
+        validateStringLength(size());
+        return getTextBuffer();
     }
 
     /*
@@ -1085,7 +1105,13 @@ public class TextBuffer
             if (_segments == null || _segments.isEmpty()) {
                 break;
             }
+            // [core#1914]: recycle dropped segment (recycler only keeps the larger buffer)
+            if (_allocator != null) {
+                _allocator.releaseCharBuffer(BufferRecycler.CHAR_TEXT_BUFFER, curr);
+            }
             _currentSegment = _segments.remove(_segments.size() - 1);
+            _segmentSize -= _currentSegment.length;
+            _hasSegments = !_segments.isEmpty();
             ptr = _currentSegment.length;
         }
         // we get here if everything was trimmed, so:

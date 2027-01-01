@@ -483,6 +483,16 @@ Rohan Nagendra (@rohan-repos)
  * Reported #1555: Enforce StreamReadConstraints.maxNumberLength for non-blocking (async) parser
   (2.18.6)
 
+Revanth Meesala (@revanthmeesala)
+ * Contributed #1642: Fix maxDocumentLength bypass in async parser single-feedInput()
+   case [GHSA-2c4j-63jj-9fqr]
+  (2.18.10)
+
+@tinyb0y
+ * Contributed #1643: Enforce maxNameLength incrementally in ReaderBasedJsonParser
+   [GHSA-649p-m576-vr99]
+  (2.18.10)
+
 Yanming Zhou (@quaff)
  * Requested #633: Allow skipping `RS` CTRL-CHAR to support JSON Text Sequences
   (2.19.0)
@@ -539,16 +549,6 @@ Patrick Strawderman (@kilink)
   based on supplied length
   (2.23.0)
 
-Revanth Meesala (@revanthmeesala)
- * Contributed #1642: Fix maxDocumentLength bypass in async parser single-feedInput()
-   case [GHSA-2c4j-63jj-9fqr]
-  (2.18.10)
-
-@tinyb0y
- * Contributed #1643: Enforce maxNameLength incrementally in ReaderBasedJsonParser
-   [GHSA-649p-m576-vr99]
-  (2.18.10)
-
 @hdimitrieski
  * Reported #1668: `WriterBasedJsonGenerator` AIOOBE when a zero-length custom
    escape lands at the output buffer boundary
@@ -597,6 +597,13 @@ Ubeddulla Khan (@ubeddulla)
   (2.18.13)
  * Contributed #1800: Don't read past end of `byte[]` in `ByteSourceJsonBootstrapper`
   (2.21.9)
+ * Contributed #1835: Don't merge symbol table that failed on hash collisions into root table
+  (2.21.9)
+ * Contributed #1846: `FilteringParserDelegate` drops property name with `INCLUDE_NON_NULL`
+  (2.24.0)
+ * Contributed #1905: Stale `currentToken()` in `FilteringParserDelegate` for empty
+   Array/Object
+  (2.24.0)
 
 @vera-rubin
  * Contributed #1813: `getDoubleValue()` returns `0.0` after `getFloatValue()` for
@@ -607,3 +614,19 @@ Ubeddulla Khan (@ubeddulla)
  * Reported #1828: `JsonParser.getDecimalValue()` throws raw `NumberFormatException` for
    out-of-range exponent (instead of `StreamReadException`)
   (2.24.0)
+
+Francesco Nigro (@franz1981)
+ * Reported, contributed fix for #1911: `ByteArrayBuilder.release()` returns the overflow
+   block to `BufferRecycler`, so the first block is reallocated on every use
+  (2.24.0)
+ * Reported, contributed fix for #1914: `TextBuffer` gives a smaller segment back
+   to the `BufferRecycler` after trimming trailing spaces
+  (2.24.0)
+
+@beckersascha1106
+ * Reported #1932: Clarify the Boost attribution in the FastDoubleParser notices
+  (2.21.11)
+
+@S1uMaker
+ * Reported #1951: Validate name, String value length before copying already scanned content
+  (2.21.11)

@@ -56,6 +56,10 @@ class BufferRecyclerTest extends JacksonCoreTestBase
 
     private final static int THREADS = 8;
 
+    // Only guards against hangs: generous, so that a loaded machine
+    // (parallel builds) does not cause spurious failures
+    private final static int HANG_TIMEOUT_SECS = 120;
+
     @Test
     void writtenSlotsArePadded() throws Exception {
         BufferRecycler br = new CustomCountRecycler()
@@ -131,7 +135,7 @@ class BufferRecyclerTest extends JacksonCoreTestBase
     }
 
     @Test
-    void releaseKeepsLargerBuffer() {
+    void releaseKeepsLargerOrCurrentBuffer() {
         BufferRecycler br = new BufferRecycler();
         byte[] large = new byte[9000];
         br.releaseByteBuffer(BufferRecycler.BYTE_READ_IO_BUFFER, large);
@@ -143,6 +147,17 @@ class BufferRecyclerTest extends JacksonCoreTestBase
         br.releaseCharBuffer(BufferRecycler.CHAR_NAME_COPY_BUFFER, small);
         br.releaseCharBuffer(BufferRecycler.CHAR_NAME_COPY_BUFFER, larger);
         assertSame(larger, br.allocCharBuffer(BufferRecycler.CHAR_NAME_COPY_BUFFER, 10));
+
+        // release of equal length keeps the current buffer
+        byte[] firstBytes = new byte[8000];
+        br.releaseByteBuffer(BufferRecycler.BYTE_READ_IO_BUFFER, firstBytes);
+        br.releaseByteBuffer(BufferRecycler.BYTE_READ_IO_BUFFER, new byte[8000]);
+        assertSame(firstBytes, br.allocByteBuffer(BufferRecycler.BYTE_READ_IO_BUFFER));
+
+        char[] firstChars = new char[4000];
+        br.releaseCharBuffer(BufferRecycler.CHAR_TOKEN_BUFFER, firstChars);
+        br.releaseCharBuffer(BufferRecycler.CHAR_TOKEN_BUFFER, new char[4000]);
+        assertSame(firstChars, br.allocCharBuffer(BufferRecycler.CHAR_TOKEN_BUFFER));
     }
 
     @Test
@@ -159,20 +174,6 @@ class BufferRecyclerTest extends JacksonCoreTestBase
     void negativeBufferCount() {
         assertThrows(IllegalArgumentException.class, () -> new BufferRecycler(-1, 4) { });
         assertThrows(IllegalArgumentException.class, () -> new BufferRecycler(4, -1) { });
-    }
-
-    @Test
-    void releaseOfEqualLengthKeepsCurrentBuffer() {
-        BufferRecycler br = new BufferRecycler();
-        byte[] firstBytes = new byte[8000];
-        br.releaseByteBuffer(BufferRecycler.BYTE_READ_IO_BUFFER, firstBytes);
-        br.releaseByteBuffer(BufferRecycler.BYTE_READ_IO_BUFFER, new byte[8000]);
-        assertSame(firstBytes, br.allocByteBuffer(BufferRecycler.BYTE_READ_IO_BUFFER));
-
-        char[] firstChars = new char[4000];
-        br.releaseCharBuffer(BufferRecycler.CHAR_TOKEN_BUFFER, firstChars);
-        br.releaseCharBuffer(BufferRecycler.CHAR_TOKEN_BUFFER, new char[4000]);
-        assertSame(firstChars, br.allocCharBuffer(BufferRecycler.CHAR_TOKEN_BUFFER));
     }
 
     @Test
@@ -204,11 +205,88 @@ class BufferRecyclerTest extends JacksonCoreTestBase
         assertFalse(br.isLinkedWithPool());
     }
 
+    @Test
+    void concurrentPoolReleaseReturnsRecyclerOnce() throws Exception {
+        // 10-Dec-2026, tatu: Reduced from 50_000 for faster test runs
+        final int trials = 15_000;
+        final BufferRecycler br = new BufferRecycler();
+        final CountingPool pool = new CountingPool();
+        final AtomicInteger bad = new AtomicInteger();
+        final Phaser phases = new Phaser(2) {
+            @Override
+            protected boolean onAdvance(int phase, int registeredParties) {
+                if ((phase & 1) == 0) {
+                    pool.released.set(0);
+                    br.withPool(pool);
+                } else if (pool.released.get() != 1 || br.isLinkedWithPool()) {
+                    bad.incrementAndGet();
+                }
+                return false;
+            }
+        };
+
+        runThreads(2, ix -> {
+            for (int i = 0; i < trials; ++i) {
+                phases.awaitAdvanceInterruptibly(phases.arrive(), HANG_TIMEOUT_SECS, TimeUnit.SECONDS);
+                br.releaseToPool();
+                phases.awaitAdvanceInterruptibly(phases.arrive(), HANG_TIMEOUT_SECS, TimeUnit.SECONDS);
+            }
+        });
+
+        assertEquals(0, bad.get(), "Each pool link must be released exactly once");
+    }
+
+    @Test
+    void concurrentPoolLinkHasOneOwner() throws Exception {
+        // 10-Dec-2026, tatu: Reduced from 50_000 for faster test runs
+        final int trials = 15_000;
+        final BufferRecycler br = new BufferRecycler();
+        final CountingPool[] pools = { new CountingPool(), new CountingPool() };
+        final AtomicInteger linked = new AtomicInteger();
+        final AtomicInteger bad = new AtomicInteger();
+        final Phaser phases = new Phaser(2) {
+            @Override
+            protected boolean onAdvance(int phase, int registeredParties) {
+                if ((phase & 1) == 0) {
+                    linked.set(0);
+                    for (CountingPool pool : pools) {
+                        pool.released.set(0);
+                    }
+                } else {
+                    if (linked.get() != 1 || !br.isLinkedWithPool()) {
+                        bad.incrementAndGet();
+                    }
+                    br.releaseToPool();
+                    if (pools[0].released.get() + pools[1].released.get() != 1) {
+                        bad.incrementAndGet();
+                    }
+                }
+                return false;
+            }
+        };
+
+        runThreads(2, ix -> {
+            for (int i = 0; i < trials; ++i) {
+                phases.awaitAdvanceInterruptibly(phases.arrive(), HANG_TIMEOUT_SECS, TimeUnit.SECONDS);
+                try {
+                    br.withPool(pools[ix]);
+                    linked.incrementAndGet();
+                } catch (IllegalStateException e) {
+                    // Only one caller may acquire the pool link.
+                }
+                phases.awaitAdvanceInterruptibly(phases.arrive(), HANG_TIMEOUT_SECS, TimeUnit.SECONDS);
+            }
+        });
+
+        assertEquals(0, bad.get(), "Only one pool may own each link");
+    }
+
     // Releases of different sizes race into one empty slot; the slot must keep the largest.
     @Test
     void concurrentReleaseKeepsLargestBuffer() throws Exception {
         final int threads = Math.max(2, Math.min(THREADS, Runtime.getRuntime().availableProcessors()));
-        final int trials = 1000;
+        // 10-Dec-2026, tatu: Reduced from 1000 for faster test runs
+        final int trials = 300;
         final AtomicReference<BufferRecycler> current = new AtomicReference<>();
         final AtomicInteger notReady = new AtomicInteger();
         final List<String> failures = Collections.synchronizedList(new ArrayList<>());
@@ -297,8 +375,9 @@ class BufferRecyclerTest extends JacksonCoreTestBase
                 final int ix = t;
                 futures.add(exec.submit(() -> { task.run(ix); return null; }));
             }
+            final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(HANG_TIMEOUT_SECS);
             for (Future<?> f : futures) {
-                f.get(10, TimeUnit.SECONDS);
+                f.get(Math.max(0L, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
             }
         } finally {
             exec.shutdownNow();

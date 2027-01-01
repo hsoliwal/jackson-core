@@ -93,11 +93,16 @@ public class UTF8DataInputJsonParser
      */
     protected int _nextByte = -1;
 
+    // Includes bytes consumed during bootstrapping and any buffered lookahead.
+    long _inputBytesProcessed;
+
     /**
      * Row at which current property name starts: needed since value following
      * name is parsed along with it (and {@code _tokenInputRow} refers to value)
      */
     private int _nameStartRow;
+
+    private long _nameStartByteOffset;
 
     /*
     /**********************************************************************
@@ -114,6 +119,7 @@ public class UTF8DataInputJsonParser
         _symbols = sym;
         _inputData = inputData;
         _nextByte = firstByte;
+        _inputBytesProcessed = (firstByte < 0) ? 0 : 1;
     }
 
     /*
@@ -153,7 +159,9 @@ public class UTF8DataInputJsonParser
      * @since 3.2
      */
     protected int readUnsignedByte() throws IOException {
-        return _inputData.readUnsignedByte();
+        int value = _inputData.readUnsignedByte();
+        ++_inputBytesProcessed;
+        return value;
     }
 
     /**
@@ -226,7 +234,11 @@ public class UTF8DataInputJsonParser
         if (_currToken == JsonToken.VALUE_STRING) {
             try {
                 if (_tokenIncomplete) {
-                    return _streamString(writer);
+                    try {
+                        return _streamString(writer);
+                    } catch (EOFException e) {
+                        return _reportInvalidEOFInValue(JsonToken.VALUE_STRING);
+                    }
                 }
                 long len = _textBuffer.contentsToWriter(writer);
                 _textBuffer.resetWithEmpty();
@@ -344,7 +356,8 @@ public class UTF8DataInputJsonParser
                 // fall through
             case ID_NUMBER_INT:
             case ID_NUMBER_FLOAT:
-                return _textBuffer.getTextBuffer();
+                // 23-Nov-2026, ubeddulla: [core#1837] validate `maxStringLength`, same as `getString()`
+                return _textBuffer.getTextBufferValidated();
 
             default:
                 return _currToken.asCharArray();
@@ -603,7 +616,7 @@ public class UTF8DataInputJsonParser
             }
             return _nextToken();
         } catch (IOException e) {
-            throw _wrapIOFailure(e);
+            throw _wrapReadFailure(e);
         }
     }
 
@@ -624,6 +637,7 @@ public class UTF8DataInputJsonParser
         // clear any data retained so far
         _binaryValue = null;
         _tokenInputRow = _currInputRow;
+        _tokenInputTotal = _inputBytesProcessed - 1;
 
         // Closing scope?
         if ((i | 0x20) == INT_RCURLY) { // ~ '}]'
@@ -638,6 +652,7 @@ public class UTF8DataInputJsonParser
             }
             i = _skipWS(false);
             _tokenInputRow = _currInputRow;
+            _tokenInputTotal = _inputBytesProcessed - 1;
 
             // Was that a trailing comma?
             if (isEnabled(JsonReadFeature.ALLOW_TRAILING_COMMA)) {
@@ -656,13 +671,15 @@ public class UTF8DataInputJsonParser
             return _nextTokenNotInObject(i);
         }
         // So first parse the property name itself:
-        String n = _parseName(i);
+        String n = _parseNameOrEOF(i);
         _streamReadContext.setCurrentName(n);
         _updateToken(JsonToken.PROPERTY_NAME);
 
         i = _skipColon();
         _nameStartRow = _tokenInputRow;
+        _nameStartByteOffset = _tokenInputTotal;
         _tokenInputRow = _currInputRow;
+        _tokenInputTotal = _inputBytesProcessed - 1;
 
         // Ok: we must have a value... what is it? Strings are very common, check first:
         if (i == INT_QUOTE) {
@@ -809,7 +826,7 @@ public class UTF8DataInputJsonParser
         try {
             return _nextName();
         } catch (IOException e) {
-            throw _wrapIOFailure(e);
+            throw _wrapReadFailure(e);
         }
     }
 
@@ -835,6 +852,7 @@ public class UTF8DataInputJsonParser
         }
         _binaryValue = null;
         _tokenInputRow = _currInputRow;
+        _tokenInputTotal = _inputBytesProcessed - 1;
 
         if ((i | 0x20) == INT_RCURLY) { // ~ '}]'
             _closeScope(i);
@@ -848,6 +866,7 @@ public class UTF8DataInputJsonParser
             }
             i = _skipWS(false);
             _tokenInputRow = _currInputRow;
+            _tokenInputTotal = _inputBytesProcessed - 1;
 
             // Was that a trailing comma?
             if (isEnabled(JsonReadFeature.ALLOW_TRAILING_COMMA)) {
@@ -863,13 +882,15 @@ public class UTF8DataInputJsonParser
             return null;
         }
 
-        final String nameStr = _parseName(i);
+        final String nameStr = _parseNameOrEOF(i);
         _streamReadContext.setCurrentName(nameStr);
         _updateToken(JsonToken.PROPERTY_NAME);
 
         i = _skipColon();
         _nameStartRow = _tokenInputRow;
+        _nameStartByteOffset = _tokenInputTotal;
         _tokenInputRow = _currInputRow;
+        _tokenInputTotal = _inputBytesProcessed - 1;
         if (i == INT_QUOTE) {
             _tokenIncomplete = true;
             _nextToken = JsonToken.VALUE_STRING;
@@ -1367,6 +1388,11 @@ public class UTF8DataInputJsonParser
         case INT_LF:
             return;
         }
+        // 05-Dec-2026, tatu: [core#1862] RS is white space (like TAB), if enabled;
+        //   left for white-space skipping, same as above
+        if (_isAllowedCtrlCharRS(ch)) {
+            return;
+        }
         if (ch > 0x7F) {
             // 19-Aug-2026, tatu: [core#1664] Decode multi-byte character for better
             //   error message; but if input ends mid-sequence, report lead byte as-is
@@ -1387,6 +1413,18 @@ public class UTF8DataInputJsonParser
     /* Internal methods, secondary parsing
     /**********************************************************************
      */
+
+    // 29-Nov-2026, tatu: [core#1761] Report end-of-input within property name
+    //   same as other parsers
+    // @since 3.4
+    private final String _parseNameOrEOF(int i) throws IOException
+    {
+        try {
+            return _parseName(i);
+        } catch (EOFException e) {
+            return _reportInvalidEOF(" in property name", JsonToken.PROPERTY_NAME);
+        }
+    }
 
     protected final String _parseName(int i) throws IOException
     {
@@ -1969,6 +2007,8 @@ public class UTF8DataInputJsonParser
                 outBuf[outPtr++] = (char) c;
             } while (outPtr < outEnd);
             _finishString2(outBuf, outPtr, readUnsignedByte());
+        } catch (EOFException e) {
+            _reportInvalidEOFInValue(JsonToken.VALUE_STRING);
         } catch (IOException e) {
             throw _wrapIOFailure(e);
         }
@@ -1994,6 +2034,8 @@ public class UTF8DataInputJsonParser
                 outBuf[outPtr++] = (char) c;
             } while (outPtr < outEnd);
             _finishString2(outBuf, outPtr, readUnsignedByte());
+        } catch (EOFException e) {
+            _reportInvalidEOFInValue(JsonToken.VALUE_STRING);
         } catch (IOException e) {
             throw _wrapIOFailure(e);
         }
@@ -2071,7 +2113,16 @@ public class UTF8DataInputJsonParser
     protected void _skipString() throws IOException
     {
         _tokenIncomplete = false;
+        try {
+            _skipString2();
+        } catch (EOFException e) {
+            _reportInvalidEOFInValue(JsonToken.VALUE_STRING);
+        }
+    }
 
+    // @since 3.4
+    private void _skipString2() throws IOException
+    {
         // Need to be fully UTF-8 aware here:
         final int[] codes = _icUTF8;
 
@@ -2274,6 +2325,17 @@ public class UTF8DataInputJsonParser
 
     protected JsonToken _handleApos() throws IOException
     {
+        // 29-Nov-2026, tatu: [core#1761] Report end-of-input same as for regular Strings
+        try {
+            return _handleApos2();
+        } catch (EOFException e) {
+            return _reportInvalidEOFInValue(JsonToken.VALUE_STRING);
+        }
+    }
+
+    // @since 3.4
+    private JsonToken _handleApos2() throws IOException
+    {
         int c = 0;
         // Otherwise almost verbatim copy of _finishString()
         int outPtr = 0;
@@ -2424,7 +2486,7 @@ public class UTF8DataInputJsonParser
      * Method for skipping white space (and comments, if enabled) before the next token.
      *
      * @param orEnd True if not directly after a comma: end-of-input is then passed
-     *   to {@link #_eofAsNextChar()} and Record Separator is allowed (if enabled)
+     *   to {@link #_eofAsNextChar()}
      */
     private final int _skipWS(boolean orEnd) throws IOException
     {
@@ -2442,7 +2504,7 @@ public class UTF8DataInputJsonParser
                     }
                     return i;
                 }
-                i = (i == INT_SPACE) ? readUnsignedByte() : _skipWSByte(i, orEnd);
+                i = (i == INT_SPACE) ? readUnsignedByte() : _skipWSByte(i);
             }
         } catch (EOFException e) {
             return _eofInWS(orEnd);
@@ -2461,7 +2523,7 @@ public class UTF8DataInputJsonParser
                     }
                     i = _skipComment(i);
                 } else {
-                    i = (i == INT_SPACE) ? readUnsignedByte() : _skipWSByte(i, false);
+                    i = (i == INT_SPACE) ? readUnsignedByte() : _skipWSByte(i);
                 }
             }
         } catch (EOFException e) {
@@ -2491,7 +2553,7 @@ public class UTF8DataInputJsonParser
      * or RS if allowed), updates line number and returns the next byte to process.
      * CR-LF pair counts as a single linefeed, same as with other parsers.
      */
-    private final int _skipWSByte(int i, boolean allowRS) throws IOException
+    private final int _skipWSByte(int i) throws IOException
     {
         if (i != INT_SPACE && i != INT_TAB) {
             if (i == INT_LF) {
@@ -2502,7 +2564,7 @@ public class UTF8DataInputJsonParser
                 if (i != INT_LF) {
                     return i;
                 }
-            } else if (!(allowRS && _isAllowedCtrlCharRS(i))) {
+            } else if (!_isAllowedCtrlCharRS(i)) {
                 _reportInvalidSpace(i);
             }
         }
@@ -2584,7 +2646,7 @@ public class UTF8DataInputJsonParser
                 gotColon = true;
                 i = readUnsignedByte();
             } else {
-                i = (i == INT_SPACE) ? readUnsignedByte() : _skipWSByte(i, false);
+                i = (i == INT_SPACE) ? readUnsignedByte() : _skipWSByte(i);
             }
         }
     }
@@ -2665,7 +2727,9 @@ public class UTF8DataInputJsonParser
                         break;
                     default: // e.g. -1
                         // Is this good enough error message?
-                        _reportInvalidChar(i);
+                        if (!_isAllowedCtrlCharRS(i)) {
+                            _reportInvalidChar(i);
+                        }
                     }
                 }
                 i = readUnsignedByte();
@@ -2710,7 +2774,7 @@ public class UTF8DataInputJsonParser
                         _skipUtf8_4(i);
                         break;
                     default: // e.g. -1
-                        if (code < 0) {
+                        if (code < 0 && !_isAllowedCtrlCharRS(i)) {
                             // Is this good enough error message?
                             _reportInvalidChar(i);
                         }
@@ -3007,6 +3071,21 @@ public class UTF8DataInputJsonParser
     /**********************************************************************
      */
 
+    // 29-Nov-2026, tatu: [core#1761] `DataInput` signals end-of-input with `EOFException`:
+    //   report as `UnexpectedEndOfInputException`, not `JacksonIOException`, unless
+    //   already handled with more specific message. Only for failures reading input
+    //   (not writing to caller-provided `Writer`/`OutputStream`). Message is generic
+    //   (token being decoded, like a number, is not known here).
+    // @since 3.4
+    private JacksonException _wrapReadFailure(IOException e) {
+        if (e instanceof EOFException) {
+            final String msg = _streamReadContext.inRoot() ? " in a value"
+                    : " within/between "+_streamReadContext.typeDesc()+" entries";
+            return _reportInvalidEOF(msg, null);
+        }
+        return _wrapIOFailure(e);
+    }
+
     protected void _reportInvalidToken(int ch, String matchedPart) throws JacksonException
      {
          _reportInvalidToken(ch, matchedPart, _validJsonTokenList());
@@ -3190,25 +3269,24 @@ public class UTF8DataInputJsonParser
 
     @Override
     public TokenStreamLocation currentLocation() {
-        // No column tracking since we do not have pointers, DataInput has no offset
-        final int col = -1;
-        return new TokenStreamLocation(_contentReference(), -1L, -1L,
-                _currInputRow, col);
+        long offset = _inputBytesProcessed - ((_nextByte < 0) ? 0 : 1);
+        return new TokenStreamLocation(_contentReference(), offset, -1L,
+                _currInputRow, -1);
     }
 
-    // Since we only know row, may as well return currentLocation()
     @Override // @since 2.17
     protected TokenStreamLocation _currentLocationMinusOne() {
-        return currentLocation();
+        long offset = Math.max(0L, currentLocation().getByteOffset() - 1);
+        return new TokenStreamLocation(_contentReference(), offset, -1L,
+                _currInputRow, -1);
     }
 
     @Override
     public TokenStreamLocation currentTokenLocation() {
-        // No column tracking since we do not have pointers, DataInput has no offset
-        // 23-Oct-2026, tatu: [core#1795] Value after name is parsed along with name,
-        //   so `_tokenInputRow` refers to value while PROPERTY_NAME is current token
-        final int row = (_currToken == JsonToken.PROPERTY_NAME) ? _nameStartRow : _tokenInputRow;
-        return new TokenStreamLocation(_contentReference(), -1L, -1L, row, -1);
+        boolean propertyName = (_currToken == JsonToken.PROPERTY_NAME);
+        long offset = propertyName ? _nameStartByteOffset : _tokenInputTotal;
+        int row = propertyName ? _nameStartRow : _tokenInputRow;
+        return new TokenStreamLocation(_contentReference(), offset, -1L, row, -1);
     }
 
     /*

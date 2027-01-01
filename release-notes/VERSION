@@ -17,20 +17,135 @@ JSON library.
 
 3.4.0 (not yet released)
 
+#1158: Add `StreamReadFeature.INCLUDE_REDACTION_NOTE_IN_LOCATION` to allow
+  omitting the source-redaction note from locations
+ (requested by @jamesagnew)
+ (contributed by @wozhenbang2004)
+#1761: `UTF8DataInputJsonParser` reports end-of-input as `JacksonIOException`
+  instead of `UnexpectedEndOfInputException`
+ (fix by @cowtowncoder, w/ Claude code)
 #1817: Non-blocking parser: `isNaN()` always returns `false`
  (fix by @nvsaigokul-sudo)
 #1827: Custom `CharacterEscapes` drop escaping of non-default `quoteChar`
   (and of forward slash with `ESCAPE_FORWARD_SLASHES`)
  (reported, fix by @ubeddulla)
+#1831: Non-blocking parser accepts `}` after `:` or `,` at a feed boundary
+ (contributed by @ubeddulla)
+#1833: With `StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION` disabled (default),
+  3.x error locations lose line/column for textual input
+  (also: non-blocking JSON parsers now report line/column instead of byte offset)
+ (fix by @barthollomew)
+#1837: `maxStringLength` not enforced by `JsonParser.getStringCharacters()`
+ (contributed by @ubeddulla)
+#1844: Reduce initial buffer allocation for small Base64 inputs
+ (contributed by DongNyoung L)
+#1849: Non-blocking parser rejects keyword literal immediately followed by
+  `[` or `{`
+ (reported by @yppp)
+ (fix by @akasakariko)
+#1857: Speed up `float`/`double` writing with `USE_FAST_DOUBLE_WRITER`: fast path
+  for short decimals, faster digit output for byte-backed generators
+ (suggested by @plokhotnyuk)
+ (contributed by @pjfanning, w/ Claude code)
+#1861: Non-blocking parser returns `NOT_AVAILABLE` after `endOfInput()` for
+  content ending mid-token
+ (reported, fix by @ubeddulla)
+#1862: `JsonReadFeature.ALLOW_RS_CONTROL_CHAR` not honored in all white space
+  positions (within Arrays/Objects, in/after comments, past input buffer boundary)
+ (contributed by @ubeddulla)
+#1867: `JsonGeneratorDelegate` does not delegate `writeRawValue(SerializableString)`,
+  `copyCurrentXxxExact()`, `writeBinary()` methods
+  (also: subclasses overriding only `writeRawValue(String)` or `writeBinary(Base64Variant, ...)`
+  no longer see calls to `writeRawValue(SerializableString)` or `writeBinary()` without variant)
+ (fix by @cowtowncoder, w/ Claude code)
+#1869: `JsonParserDelegate` does not delegate `releaseBuffered()`
+ (fix by @cowtowncoder, w/ Claude code)
+#1925: `JsonParser.getLongValue()` returns `Long.MAX_VALUE` for floating-point 2^63
+  instead of failing
+ (fix by @cowtowncoder, w/ Claude code)
+#1929: Add opt-in `StreamReadConstraints.maxBigDecimalScale` to limit scale of
+  decoded `BigDecimal`s
+ (contributed by @namespaceMarcello, w/ Claude code)
+#1934: `JsonParser.getDecimalValue()` fails for hex integer after `getDoubleValue()`/
+  `getFloatValue()`
+ (reported, fix by @ubeddulla)
+#1952: `FilteringGeneratorDelegate` with `Inclusion.INCLUDE_NON_NULL` passes declared
+  size of filtered Objects, Arrays: fails with "size mismatch" for CBOR
+ (fix by @cowtowncoder, w/ Claude code)
 
-3.3.1 (not yet released)
+3.3.2 (not yet released)
 
+#1911: `ByteArrayBuilder.release()` returns the overflow block to `BufferRecycler`,
+  so the first block is reallocated on every use
+ (reported, fix contributed by @franz1981)
+#1914: `TextBuffer` gives a smaller segment back to the `BufferRecycler` after
+  trimming trailing spaces
+ (reported, fix contributed by @franz1981)
+#1931: `maxDocumentLength` not enforced for `DataInput`-backed parser by `nextName()`,
+  `nextXxxValue()`, `getString()` (only by `nextToken()`)
+ (reported by @b1sted)
+#1936: Improve `ByteQuadsCanonicalizer` hash mixing for 2-quad property names
+ [CVE-2026-160080]
+ (fix by @pjfanning)
+#1937: Make `CharsToNameCanonicalizer` hash seed-dependent for equal-length names
+ [CVE-2026-160388]
+ (fix by @pjfanning)
+#1938: Improve `ByteQuadsCanonicalizer` hash mixing for names of 3 or more quads
+ (fix by @cowtowncoder, w/ Claude code)
+#1940: Don't merge `CharsToNameCanonicalizer` with long collision chain
+  into root table [CVE-2026-160388]
+ (fix by @pjfanning)
+#1944: Include first character in hash of unquoted property names
+  (`ReaderBasedJsonParser`)
+ (fix by @cowtowncoder, w/ Claude code)
+#1946: Improve growth of long name area in `ByteQuadsCanonicalizer`
+ (fix by @cowtowncoder, w/ Claude code)
+#1949: Limit size of symbol tables shared via root symbol table [CVE-2026-161181]
+ (fix by @cowtowncoder, w/ Claude code)
+#1951: Validate name, String value length before copying already scanned content
+  (`ReaderBasedJsonParser`, `TextBuffer`)
+ (reported by @S1uMaker)
+ (fix by @cowtowncoder, w/ Claude code)
+
+3.3.1 (13-Dec-2026)
+
+#1824: Concurrent `BufferRecycler.releaseToPool()` calls can return the same
+  recycler more than once
+ (reported, fix by DongNyoung L)
 #1828: `JsonParser.getDecimalValue()` throws raw `NumberFormatException` for
   out-of-range exponent (instead of `StreamReadException`)
  (reported by @Mengxi-Xu)
  (fix by @cowtowncoder)
+#1835: Don't merge symbol table that failed on hash collisions into root table
+ (contributed by @ubeddulla)
+#1838: Non-default `quoteChar` not escaped by `writeName(SerializableString)`,
+  `writeString(SerializableString)`
+ (contributed by @ubeddulla)
+#1839: `FilteringGeneratorDelegate` writes Objects in Array elements
+  excluded by filter
+ (contributed by @ubeddulla)
+#1840: Improve `ByteQuadsCanonicalizer` hash mixing for long property names
+ [CVE-2026-142547]
+ (contributed by @pjfanning)
+#1841: Improve `BinaryNameMatcher` hash mixing for long property names
+ (contributed by @pjfanning, w/ Claude code)
+#1846: `FilteringParserDelegate` drops property name with `INCLUDE_NON_NULL`
+ (contributed by @ubeddulla)
+#1851: Make `BinaryNameMatcher` long-name hash consistent with `ByteQuadsCanonicalizer`
+ (contributed by @pjfanning)
+#1865: `JsonGeneratorDelegate` drops `setCharacterEscapes()` and constraints
+ (contributed by @ubeddulla)
+#1866: Non-blocking `nextNameMatch()` returns `MATCH_END_OBJECT` on `NOT_AVAILABLE`
+  after nested Object end
+ (contributed by @ubeddulla)
+#1905: Stale `currentToken()` in `FilteringParserDelegate` for empty Array/Object
+ (contributed by @ubeddulla)
 
 3.3.0 (07-Nov-2026)
+
+#601: Track byte offsets for DataInput-backed parsers
+ (reported by @fabienrenaud)
+ (contributed by @subotac)
 
 #1637: Add `JsonPointer.startsWith(JsonPointer)` to check prefix match
  (contributed by @scottslewis)
@@ -335,7 +450,24 @@ No changes since 3.2.0
 #1598: Possible TOCTOU timing bug in `BufferRecycler`
  (implemented by @pjfanning)
 
-3.1.9 (not yet released)
+3.1.10 (13-Dec-2026)
+
+#1839: `FilteringGeneratorDelegate` writes Objects in Array elements
+  excluded by filter
+ (contributed by @ubeddulla)
+#1840: Improve `ByteQuadsCanonicalizer` hash mixing for long property names
+ [CVE-2026-142547]
+ (contributed by @pjfanning)
+#1841: Improve `BinaryNameMatcher` hash mixing for long property names
+ (contributed by @pjfanning, w/ Claude code)
+#1846: `FilteringParserDelegate` drops property name with `INCLUDE_NON_NULL`
+ (contributed by @ubeddulla)
+#1865: `JsonGeneratorDelegate` drops `setCharacterEscapes()` and constraints
+ (contributed by @ubeddulla)
+#1905: Stale `currentToken()` in `FilteringParserDelegate` for empty Array/Object
+ (contributed by @ubeddulla)
+
+3.1.9 (24-Nov-2026)
 
 #1784: UTF-8 parsers may return wrong cached property name for names
   containing 0xFF bytes
@@ -373,6 +505,11 @@ No changes since 3.2.0
   out-of-range exponent (instead of `StreamReadException`)
  (reported by @Mengxi-Xu)
  (fix by @cowtowncoder)
+#1835: Don't merge symbol table that failed on hash collisions into root table
+ (contributed by @ubeddulla)
+#1838: Non-default `quoteChar` not escaped by `writeName(SerializableString)`,
+  `writeString(SerializableString)`
+ (contributed by @ubeddulla)
 
 3.1.8 (17-Oct-2026)
 
